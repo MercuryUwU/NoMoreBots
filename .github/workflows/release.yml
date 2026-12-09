@@ -1,0 +1,91 @@
+name: Build and release
+
+# Every release is built here, on GitHub's servers, straight from the code in this repo.
+# Push a tag like v1.0.0 to publish a release.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write       # create the release
+  id-token: write       # sign the build provenance
+  attestations: write   # publish the build provenance
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      VT_API_KEY: ${{ secrets.VT_API_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install Zig
+        run: pip install ziglang==0.17.1
+
+      - name: Build
+        run: sh build.sh
+
+      - name: Checksums
+        run: |
+          cd dist
+          sha256sum NoMoreBots.exe NoMoreBots.bat > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Build provenance (proves the files were built by this workflow)
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            dist/NoMoreBots.exe
+            dist/NoMoreBots.bat
+
+      - name: VirusTotal scan (runs when the VT_API_KEY secret is set)
+        if: env.VT_API_KEY != ''
+        run: |
+          for f in NoMoreBots.exe NoMoreBots.bat; do
+            curl -sS --fail -X POST https://www.virustotal.com/api/v3/files \
+              -H "x-apikey: $VT_API_KEY" -F "file=@dist/$f" > /dev/null
+          done
+          echo "VT_SCANNED=1" >> "$GITHUB_ENV"
+
+      - name: Release notes
+        run: |
+          EXE=$(sha256sum dist/NoMoreBots.exe | cut -d' ' -f1)
+          BAT=$(sha256sum dist/NoMoreBots.bat | cut -d' ' -f1)
+          {
+            echo "## Download"
+            echo "- **NoMoreBots.exe**: the app. Double-click, allow admin, pick regions, Apply & close."
+            echo "- **NoMoreBots.bat**: the same app as a readable text file, if your browser blocks the exe."
+            echo
+            echo "## Verify it"
+            echo "Built by GitHub Actions from the code in this repo ([build log](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}))."
+            echo
+            echo "| File | SHA-256 | VirusTotal |"
+            echo "|---|---|---|"
+            echo "| NoMoreBots.exe | \`$EXE\` | [scan](https://www.virustotal.com/gui/file/$EXE) |"
+            echo "| NoMoreBots.bat | \`$BAT\` | [scan](https://www.virustotal.com/gui/file/$BAT) |"
+            echo
+            echo "Check the hash in PowerShell: \`Get-FileHash .\\NoMoreBots.exe\`"
+            echo
+            echo "Check the build provenance with the GitHub CLI: \`gh attestation verify NoMoreBots.exe --repo ${GITHUB_REPOSITORY}\`"
+            echo
+            echo "If you enjoy the app, please donate on Ko-fi."
+          } > notes.md
+          cat notes.md
+
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/NoMoreBots.exe dist/NoMoreBots.bat dist/SHA256SUMS.txt \
+            --title "No More Bots $GITHUB_REF_NAME" --notes-file notes.md
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NoMoreBots
+          path: dist/
