@@ -1,10 +1,11 @@
 name: Build and release
 
 # Every release is built here, on GitHub's servers, straight from the code in this repo.
-# Push a tag like v1.0.0 to publish a release.
+# To publish a new release, change the number in VERSION and push to main.
 on:
   push:
-    tags: ['v*']
+    branches: [main]
+    paths: [VERSION]
   workflow_dispatch:
 
 permissions:
@@ -78,12 +79,16 @@ jobs:
           cat notes.md
 
       - name: Publish release
-        if: startsWith(github.ref, 'refs/tags/')
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" dist/NoMoreBots.exe dist/NoMoreBots.bat dist/SHA256SUMS.txt \
-            --title "No More Bots $GITHUB_REF_NAME" --notes-file notes.md
+          TAG="v$(cat VERSION | tr -d '[:space:]')"
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            echo "Release $TAG already exists. Bump VERSION to publish a new one."
+            exit 0
+          fi
+          gh release create "$TAG" dist/NoMoreBots.exe dist/NoMoreBots.bat dist/SHA256SUMS.txt \
+            --target "$GITHUB_SHA" --title "No More Bots $TAG" --notes-file notes.md --latest
 
       - uses: actions/upload-artifact@v4
         with:
