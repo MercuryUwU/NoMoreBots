@@ -1,4 +1,0 @@
-dist/
-*.pdb
-.zig-cache/
-zig-out/
