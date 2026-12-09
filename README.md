@@ -1,7 +1,5 @@
 ## No More Bots
 
-**[⬇ Download NoMoreBots.exe](../../releases/latest/download/NoMoreBots.exe)**
-
 **How it works**
 1. Download **NoMoreBots.exe** and double-click it (click Yes for admin).
 2. See your live ping to every region.

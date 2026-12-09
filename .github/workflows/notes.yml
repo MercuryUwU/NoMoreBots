@@ -33,10 +33,6 @@ jobs:
           ☕ If you enjoy the app, please donate on Ko-fi!
           
           *Made by a fan, for fans. Not an official Behaviour Interactive product.*
-          
-          ---
-          SHA-256: `48541e8b1ded0c81f5d1ca1536fd1297dacd9d9a6d4a1b01c9ead8d134ed61d1`  
-          VirusTotal: https://www.virustotal.com/gui/file/48541e8b1ded0c81f5d1ca1536fd1297dacd9d9a6d4a1b01c9ead8d134ed61d1
           NOTES
           sed -i 's/^          //' notes.md
           gh release edit v1.0.0 --notes-file notes.md --title "No More Bots v1.0.0"
