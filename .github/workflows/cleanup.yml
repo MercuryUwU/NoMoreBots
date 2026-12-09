@@ -1,4 +1,4 @@
-name: Keep only the exe in the release
+name: Update release notes
 on:
   push:
     branches: [main]
@@ -15,4 +15,20 @@ jobs:
         run: |
           gh release delete-asset v1.0.0 NoMoreBots.bat -y || true
           gh release delete-asset v1.0.0 SHA256SUMS.txt -y || true
-          gh release view v1.0.0 --json assets --jq '.assets[].name'
+          cat > notes.md <<'NOTES'
+          ## Download
+          **NoMoreBots.exe** is the whole app. Download it, double-click it, click **Yes** for admin, pick your regions and press **Apply & close**. The app then closes by itself, so it uses 0 RAM while you play. Open it again and press **Revert** to undo.
+          
+          ## Verify it
+          SHA-256: `48541e8b1ded0c81f5d1ca1536fd1297dacd9d9a6d4a1b01c9ead8d134ed61d1`
+          
+          VirusTotal: https://www.virustotal.com/gui/file/48541e8b1ded0c81f5d1ca1536fd1297dacd9d9a6d4a1b01c9ead8d134ed61d1
+          
+          Check the hash in PowerShell: `Get-FileHash .\NoMoreBots.exe`
+          
+          If Windows shows "Windows protected your PC", click **More info**, then **Run anyway**. That warning appears for new apps that aren't code-signed.
+          
+          If you enjoy the app, please donate on Ko-fi.
+          NOTES
+          sed -i 's/^          //' notes.md
+          gh release edit v1.0.0 --notes-file notes.md
