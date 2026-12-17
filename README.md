@@ -12,7 +12,7 @@
 - **Revert** brings back normal matchmaking anytime
 
 **Is it safe?**
-It only adds a few lines to your Windows hosts file to block the regions you didn't pick, and Revert removes them. It has no background process and collects no data.
+Yes, I use it daily, me and my friends. It only adds a few lines to your Windows hosts file to block the regions you didn't pick, and Revert removes them. It has no background process and collects no data.
 
 ☕ If you enjoy the app, please donate on Ko-fi!
 
