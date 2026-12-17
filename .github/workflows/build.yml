@@ -93,8 +93,6 @@ jobs:
               echo "## No More Bots ${TAG}"
               echo
               echo "Download **NoMoreBots.exe**, double-click it (click Yes for admin), pick your regions and press **Apply & close**."
-              echo
-              echo "☕ If you enjoy the app, please donate on [Ko-fi](https://ko-fi.com/mercuryuwu)!"
               cat verify.md
             } > notes.md
             gh release create "$TAG" dist/NoMoreBots.exe dist/SHA256.txt \
