@@ -1,0 +1,61 @@
+name: Bug report
+description: Tell us about something that doesn't work in No More Bots
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for helping! Please fill in what you can.
+  - type: input
+    id: version
+    attributes:
+      label: App version
+      description: The version of NoMoreBots.exe you downloaded.
+      placeholder: "e.g. v1.0.0"
+    validations:
+      required: true
+  - type: dropdown
+    id: windows
+    attributes:
+      label: Windows version
+      options:
+        - Windows 11
+        - Windows 10
+        - Other
+    validations:
+      required: true
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Where do you play Dead by Daylight?
+      options:
+        - Steam
+        - Epic Games
+        - Microsoft Store / Xbox app
+        - Other
+  - type: input
+    id: regions
+    attributes:
+      label: Regions you picked
+      placeholder: "e.g. EU Central, EU West"
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What went wrong, and what did you expect instead? For example, you still got matches in a region you blocked, the app would not start, or Revert did not work.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How can we make it happen again?
+      placeholder: |
+        1. Open NoMoreBots.exe
+        2. Pick ...
+        3. See the problem
+  - type: textarea
+    id: extra
+    attributes:
+      label: Screenshot or error message
+      description: Drag and drop a screenshot here, or paste any error text. If your antivirus blocked the app, say which one.

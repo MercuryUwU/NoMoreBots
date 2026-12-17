@@ -14,6 +14,9 @@
 **Is it safe?**
 Yes, I use it daily, me and my friends. It only adds a few lines to your Windows hosts file to block the regions you didn't pick, and Revert removes them. It has no background process and collects no data.
 
+**Found a bug?**
+Open a [bug report](../../issues/new?template=bug_report.yml) with your app version, Windows version, the regions you picked and what went wrong.
+
 ☕ If you enjoy the app, please donate on Ko-fi!
 
 *Made by a fan, for fans. Not an official Behaviour Interactive product.*
