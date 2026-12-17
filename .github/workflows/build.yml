@@ -1,0 +1,102 @@
+name: Build
+
+# Every NoMoreBots.exe in Releases is built here, on GitHub's servers, from the code in this repo.
+#
+# To publish a release: push a tag like v1.1.0 (or create a release with a new tag on GitHub).
+# This workflow builds the exe, works out its SHA256 hash and attaches both to that release.
+#
+# Pull requests and manual runs only build: the exe and its hash are kept as a download
+# on the run's page, nothing is published.
+on:
+  push:
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write       # attach the exe to the release
+  id-token: write       # sign the build provenance
+  attestations: write   # publish the build provenance
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install Zig
+        run: pip install ziglang==0.17.1
+
+      - name: Build
+        shell: bash
+        run: sh build.sh
+
+      - name: SHA256 hash
+        id: hash
+        shell: pwsh
+        run: |
+          $hash = (Get-FileHash dist/NoMoreBots.exe -Algorithm SHA256).Hash.ToLower()
+          "$hash  NoMoreBots.exe" | Out-File -Encoding ascii -NoNewline dist/SHA256.txt
+          "sha256=$hash" >> $env:GITHUB_OUTPUT
+          Write-Output "NoMoreBots.exe SHA256: $hash"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NoMoreBots
+          path: |
+            dist/NoMoreBots.exe
+            dist/SHA256.txt
+
+      - name: Build provenance (proves the exe was built by this workflow)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: dist/NoMoreBots.exe
+
+      - name: Attach to the release
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          SHA256: ${{ steps.hash.outputs.sha256 }}
+        run: |
+          {
+            echo
+            echo "## Verify your download"
+            echo
+            echo "NoMoreBots.exe was built by GitHub Actions from the code in this repo ([build log](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}))."
+            echo
+            echo "SHA256: \`${SHA256}\`"
+            echo
+            echo "Check it in Command Prompt, in the folder you downloaded it to:"
+            echo
+            echo '```'
+            echo 'certutil -hashfile NoMoreBots.exe SHA256'
+            echo '```'
+            echo
+            echo "The result must match the hash above."
+          } > verify.md
+
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            # Release already exists (made on GitHub): add the files and the hash to it.
+            gh release upload "$TAG" dist/NoMoreBots.exe dist/SHA256.txt --clobber
+            gh release view "$TAG" --json body --jq .body | sed '/^## Verify your download/,$d' > notes.md
+            cat verify.md >> notes.md
+            gh release edit "$TAG" --notes-file notes.md
+          else
+            {
+              echo "## No More Bots ${TAG}"
+              echo
+              echo "Download **NoMoreBots.exe**, double-click it (click Yes for admin), pick your regions and press **Apply & close**."
+              echo
+              echo "☕ If you enjoy the app, please donate on [Ko-fi](https://ko-fi.com/mercuryuwu)!"
+              cat verify.md
+            } > notes.md
+            gh release create "$TAG" dist/NoMoreBots.exe dist/SHA256.txt \
+              --title "No More Bots ${TAG}" --notes-file notes.md --verify-tag
+          fi
