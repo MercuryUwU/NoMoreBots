@@ -1,5 +1,6 @@
 ## *Made by a fan, for fans. Not an official Behaviour Interactive product.*
 [![Steam](https://img.shields.io/badge/Steam-Profile-171a21?style=for-the-badge&logo=steam&logoColor=white)](https://steamcommunity.com/id/DestinyProtectMeFromTheWorld/)[![Ko-fi](https://img.shields.io/badge/Support%20Me%20on%20Ko--fi-F16061?style=for-the-badge&logo=ko-fi&logoColor=white)](https://ko-fi.com/mercuryuwu)
+
 **How it works**
 1. Download **NoMoreBots.exe** and double-click it (click Yes for admin).
 2. See your live ping to every region.
