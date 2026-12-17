@@ -1,4 +1,5 @@
-## No More Bots
+## *Made by a fan, for fans. Not an official Behaviour Interactive product.*
+[![Steam](https://img.shields.io/badge/Steam-Profile-171a21?style=for-the-badge&logo=steam&logoColor=white)](https://steamcommunity.com/id/DestinyProtectMeFromTheWorld/)[![Ko-fi](https://img.shields.io/badge/Support%20Me%20on%20Ko--fi-F16061?style=for-the-badge&logo=ko-fi&logoColor=white)](https://ko-fi.com/mercuryuwu)
 
 **How it works**
 1. Download **NoMoreBots.exe** and double-click it (click Yes for admin).
@@ -12,8 +13,4 @@
 - **Revert** brings back normal matchmaking anytime
 
 **Is it safe?**
-Yes, I use it daily, me and my friends. It only adds a few lines to your Windows hosts file to block the regions you didn't pick, and Revert removes them. It has no background process and collects no data.
-
-☕ If you enjoy the app, please donate on Ko-fi!
-
-*Made by a fan, for fans. Not an official Behaviour Interactive product.*
+It only adds a few lines to your Windows hosts file to block the regions you didn't pick, and Revert removes them. It has no background process and collects no data.
