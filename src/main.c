@@ -18,6 +18,7 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
+#include <windns.h>
 #include <windowsx.h>
 #include <shellapi.h>
 #include <commdlg.h>
@@ -79,7 +80,7 @@ static wchar_t g_doneTitle[64], g_doneText[512];
 static HFONT f_title, f_tag, f_body, f_bodyB, f_small, f_label, f_big, f_btn;
 
 /* hit ids */
-enum { H_NONE = -1, H_MIN = 100, H_CLOSE, H_REPING, H_REVERT, H_APPLY, H_ICON };
+enum { H_NONE = -1, H_MIN = 100, H_CLOSE, H_REPING, H_LOWEST, H_REVERT, H_APPLY, H_ICON };
 
 static int S(int v) { return MulDiv(v, g_dpi, 96); }
 
@@ -214,20 +215,39 @@ static BOOL write_hosts(const BOOL *block, wchar_t *err, size_t errn) {
 /* ---------------------------------------------------------------- ping -- */
 typedef struct { int idx; LONG gen; } PingArg;
 
-static int tcp_ping_once(const char *host, BOOL *blocked) {
+/* Looks up a region's real address. The hosts file is skipped, so regions we
+ * block still show their ping. Falls back to the normal lookup if that fails.
+ * Returns 0, PING_FAIL or PING_BLOCKED. */
+static int resolve_region(const char *host, struct sockaddr_in *out) {
+    memset(out, 0, sizeof *out);
+    out->sin_family = AF_INET;
+    out->sin_port = htons(443);
+
+    PDNS_RECORDA rec = NULL;
+    if (DnsQuery_A(host, DNS_TYPE_A, DNS_QUERY_BYPASS_CACHE | DNS_QUERY_NO_HOSTS_FILE,
+                   NULL, (void *)&rec, NULL) == 0) {
+        for (PDNS_RECORDA r = rec; r; r = r->pNext)
+            if (r->wType == DNS_TYPE_A) { out->sin_addr.s_addr = r->Data.A.IpAddress; break; }
+        DnsFree(rec, DnsFreeRecordList);
+        if (out->sin_addr.s_addr) return 0;
+    }
+
     struct addrinfo hints = {0}, *res = NULL;
     hints.ai_family = AF_INET; hints.ai_socktype = SOCK_STREAM;
     if (getaddrinfo(host, "443", &hints, &res) != 0 || !res) return PING_FAIL;
-    struct sockaddr_in *sa = (struct sockaddr_in *)res->ai_addr;
-    if (sa->sin_addr.s_addr == 0 || sa->sin_addr.s_addr == htonl(0x7F000001)) {
-        *blocked = TRUE; freeaddrinfo(res); return PING_BLOCKED;
-    }
+    out->sin_addr = ((struct sockaddr_in *)res->ai_addr)->sin_addr;
+    freeaddrinfo(res);
+    if (out->sin_addr.s_addr == 0 || out->sin_addr.s_addr == htonl(0x7F000001)) return PING_BLOCKED;
+    return 0;
+}
+
+static int tcp_ping_once(const struct sockaddr_in *sa) {
     SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-    if (s == INVALID_SOCKET) { freeaddrinfo(res); return PING_FAIL; }
+    if (s == INVALID_SOCKET) return PING_FAIL;
     u_long nb = 1; ioctlsocket(s, FIONBIO, &nb);
     LARGE_INTEGER f, t0, t1;
     QueryPerformanceFrequency(&f); QueryPerformanceCounter(&t0);
-    connect(s, res->ai_addr, (int)res->ai_addrlen);
+    connect(s, (const struct sockaddr *)sa, sizeof *sa);
     fd_set w, x; FD_ZERO(&w); FD_ZERO(&x); FD_SET(s, &w); FD_SET(s, &x);
     struct timeval tv = {2, 0};
     int r = select(0, NULL, &w, &x, &tv);
@@ -235,7 +255,6 @@ static int tcp_ping_once(const char *host, BOOL *blocked) {
     int ms = PING_FAIL;
     if (r > 0 && FD_ISSET(s, &w)) ms = (int)((t1.QuadPart - t0.QuadPart) * 1000 / f.QuadPart);
     closesocket(s);
-    freeaddrinfo(res);
     return ms;
 }
 
@@ -243,11 +262,16 @@ static DWORD WINAPI ping_thread(LPVOID p) {
     PingArg a = *(PingArg *)p; free(p);
     char host[128];
     snprintf(host, sizeof host, "gamelift.%s.amazonaws.com", REGIONS[a.idx].code);
-    int best = PING_FAIL;
-    for (int k = 0; k < 3; k++) {
-        BOOL blk = FALSE;
-        int ms = tcp_ping_once(host, &blk);
-        if (blk) { best = PING_BLOCKED; break; }
+    struct sockaddr_in sa;
+    int best = resolve_region(host, &sa);
+    if (best != 0) {   /* Hong Kong has no public GameLift address: use EC2 in the same region */
+        snprintf(host, sizeof host, "ec2.%s.amazonaws.com", REGIONS[a.idx].code);
+        best = resolve_region(host, &sa);
+    }
+    BOOL found = best == 0;
+    if (found) best = PING_FAIL;
+    for (int k = 0; found && k < 3; k++) {
+        int ms = tcp_ping_once(&sa);
         if (ms >= 0 && (best < 0 || ms < best)) best = ms;
     }
     if (a.gen == g_pingGen) {
@@ -267,6 +291,16 @@ static void start_pings(void) {
     }
 }
 
+/* The region with the lowest ping, or -1 while pings are running or all failed. */
+static int lowest_region(void) {
+    int best = -1;
+    for (int i = 0; i < NREG; i++) {
+        if (g_ping[i] == PING_WAIT) return -1;
+        if (g_ping[i] >= 0 && (best < 0 || g_ping[i] < g_ping[best])) best = i;
+    }
+    return best;
+}
+
 /* -------------------------------------------------------------- layout -- */
 #define WIN_W 480
 #define WIN_H 670
@@ -276,6 +310,7 @@ static RECT rc_min(void)    { return R(396, 8, 432, 40); }
 static RECT rc_close(void)  { return R(436, 8, 472, 40); }
 static RECT rc_status(void) { return R(18, 64, 462, 104); }
 static RECT rc_reping(void) { return R(386, 68, 458, 100); }
+static RECT rc_lowest(void) { return R(206, 111, 334, 137); }
 static RECT rc_cell(int i)  {
     int col = i % 2, row = i / 2;
     int x = 18 + col * (218 + 8), y = 142 + row * (46 + 7);
@@ -291,6 +326,7 @@ static int hit_test(int x, int y) {
     if (g_done) return H_NONE;
     rc = rc_icon();  if (PtInRect(&rc, pt)) return H_ICON;
     rc = rc_reping(); if (PtInRect(&rc, pt)) return H_REPING;
+    rc = rc_lowest(); if (PtInRect(&rc, pt) && lowest_region() >= 0) return H_LOWEST;
     for (int i = 0; i < NREG; i++) { rc = rc_cell(i); if (PtInRect(&rc, pt)) return i; }
     rc = rc_revert(); if (PtInRect(&rc, pt)) return H_REVERT;
     rc = rc_apply();  if (PtInRect(&rc, pt)) return H_APPLY;
@@ -414,11 +450,17 @@ static void paint(HDC dc, int W, int H) {
     }
 
     /* label row */
-    text(dc, L"PICK YOUR SERVERS", R(18, 114, 300, 134), f_label, C_MUTED, DT_SINGLELINE | DT_VCENTER);
+    text(dc, L"PICK YOUR SERVERS", R(18, 114, 200, 134), f_label, C_MUTED, DT_SINGLELINE | DT_VCENTER);
+    if (lowest_region() >= 0) {
+        RECT lo = rc_lowest();
+        fill_round(dc, lo, 6, g_hover == H_LOWEST ? C_PANEL_H : C_BG, C_BORDER2);
+        text(dc, L"Select lowest ping", lo, f_small, g_hover == H_LOWEST ? C_TEXT : C_MUTED,
+             DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+    }
     {
         int n = 0; for (int i = 0; i < NREG; i++) n += g_sel[i];
         wchar_t s[32]; _snwprintf(s, 32, L"%d selected", n);
-        text(dc, s, R(300, 114, 462, 134), f_small, C_MUTED, DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
+        text(dc, s, R(340, 114, 462, 134), f_small, C_MUTED, DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
     }
 
     /* region grid */
@@ -879,6 +921,10 @@ static LRESULT CALLBACK wnd_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         else if (ht == H_MIN) ShowWindow(h, SW_MINIMIZE);
         else if (ht == H_CLOSE) DestroyWindow(h);
         else if (ht == H_REPING) start_pings();
+        else if (ht == H_LOWEST) {
+            int lo = lowest_region();
+            if (lo >= 0) for (int i = 0; i < NREG; i++) g_sel[i] = i == lo;
+        }
         else if (ht == H_REVERT) do_revert();
         else if (ht == H_APPLY) do_apply();
         else if (ht == H_ICON) icon_menu();
