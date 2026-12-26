@@ -17,7 +17,7 @@ jobs:
           ## No More Bots
           
           **How it works**
-          1. Download **NoMoreBots.exe** and double-click it (click Yes for admin).
+          1. Download **NoMoreBot.zip**, unzip it and double-click **NoMoreBot.exe** (click Yes for admin).
           2. See your live ping to every region.
           3. Pick your regions and press **Apply & close**.
           4. Launch DBD. That's it.
@@ -29,6 +29,10 @@ jobs:
           
           **Is it safe?**
           It only adds a few lines to your Windows hosts file to block the regions you didn't pick, and Revert removes them. It has no background process and collects no data.
+          
+          **Verify your download**
+          Run `certutil -hashfile NoMoreBot.exe SHA256` in Command Prompt. The result must be:
+          `a58a92064764497cd51f978e53899be08a9d0eca855508fd55315205854bebc0`
           
           *Made by a fan, for fans. Not an official Behaviour Interactive product.*
           NOTES
