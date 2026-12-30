@@ -5,7 +5,7 @@ Choose which Dead by Daylight server regions you match on, on Windows.
 [![Hi, it's me on Steam](https://img.shields.io/badge/Hi%2C%20it%27s%20me-Steam-171a21?style=for-the-badge&logo=steam&logoColor=white)](https://steamcommunity.com/id/DestinyProtectMeFromTheWorld/)
 
 ## How to use
-1. Download **NoMoreBot.zip** from [Releases](../../releases/latest), unzip it and run **NoMoreBot.exe**. Click **Yes** when Windows asks for admin.
+1. Download **[NoMoreBot.zip](https://github.com/MercuryUwU/NoMoreBots/releases/download/v1.0.0/NoMoreBot.zip)**, unzip it and run **NoMoreBot.exe**. Click **Yes** when Windows asks for admin.
 2. Check your live ping to each region.
 3. Select the regions you want and press **Apply & close**.
 4. Launch Dead by Daylight.
