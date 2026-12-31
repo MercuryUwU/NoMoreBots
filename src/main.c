@@ -7,6 +7,9 @@
  * Nothing stays running: no taskbar button, no tray icon, 0 MB while you play.
  * Run it again and press "Revert" to restore normal matchmaking.
  *
+ * "Lag fix" is optional: it turns off Wi-Fi power saving and limits Windows'
+ * background downloads. The old values are kept in the registry for "Revert".
+ *
  * "Change icon" lets you pick your own picture as the app icon. It is saved in
  * %APPDATA%\NoMoreBots\icon.ico and written into NoMoreBots.exe itself.
  *
@@ -18,6 +21,10 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
+#include <windns.h>
+#include <iphlpapi.h>
+#include <icmpapi.h>
+#include <powrprof.h>
 #include <windowsx.h>
 #include <shellapi.h>
 #include <commdlg.h>
@@ -29,8 +36,10 @@
 #define APP_NAME   L"No More Bots"
 #define MARK_BEGIN "# >>> No More Bots BEGIN (managed by No More Bots, use Revert to remove)"
 #define MARK_END   "# <<< No More Bots END"
+#define KOFI_URL   L"https://ko-fi.com/mercuryuwu"
 #define WM_PINGDONE (WM_APP + 1)
 #define CLOSE_SECONDS 3
+#define GOAL_MS 110   /* "Lower my ping" selects the regions up to this ping */
 
 typedef struct { const wchar_t *name; const char *code; } Region;
 static const Region REGIONS[] = {
@@ -63,10 +72,18 @@ enum { PING_WAIT = -1, PING_FAIL = -2, PING_BLOCKED = -3 };
 #define C_OK      RGB(0xE5, 0xB5, 0x3B)
 #define C_BAD     RGB(0xF0, 0x7A, 0x6A)
 
+#define C_KOFI    RGB(0x29, 0xAB, 0xE0)
+#define C_KOFI_H  RGB(0x4B, 0xBD, 0xEA)
+
 /* ---------------------------------------------------------------- state -- */
 static HWND g_hwnd;
 static int  g_dpi = 96;
 static volatile LONG g_ping[NREG];
+static volatile LONG g_spike[NREG];  /* how far the ping jumps above normal, ms */
+static volatile LONG g_loss[NREG];   /* lost packets, % */
+static volatile LONG g_final[NREG];  /* 1 when all samples are in */
+static volatile LONG g_homePing = PING_WAIT, g_homeSpike, g_homeLoss;
+static BOOL g_lagOn, g_lagSel;       /* lag fix: active now / wanted */
 static volatile LONG g_pingGen;
 static BOOL g_sel[NREG];
 static BOOL g_blocked[NREG];     /* what the hosts file currently blocks */
@@ -79,7 +96,7 @@ static wchar_t g_doneTitle[64], g_doneText[512];
 static HFONT f_title, f_tag, f_body, f_bodyB, f_small, f_label, f_big, f_btn;
 
 /* hit ids */
-enum { H_NONE = -1, H_MIN = 100, H_CLOSE, H_REPING, H_REVERT, H_APPLY, H_ICON };
+enum { H_NONE = -1, H_MIN = 100, H_CLOSE, H_REPING, H_BEST, H_LAG, H_REVERT, H_APPLY, H_ICON, H_KOFI };
 
 static int S(int v) { return MulDiv(v, g_dpi, 96); }
 
@@ -211,23 +228,122 @@ static BOOL write_hosts(const BOOL *block, wchar_t *err, size_t errn) {
     return TRUE;
 }
 
+/* ------------------------------------------------------------- lag fix -- */
+/* Two Windows settings that can cause lag spikes in game:
+ *  - Wi-Fi power saving of the active power plan -> maximum performance
+ *  - Delivery Optimization (Windows Update, Store) background downloads -> 10%
+ * The old values are saved under SAVE_KEY; the key exists while the fix is on. */
+#define SAVE_KEY L"SOFTWARE\\NoMoreBots\\LagFix"
+#define DO_KEY   L"SOFTWARE\\Policies\\Microsoft\\Windows\\DeliveryOptimization"
+#define DO_VALUE L"DOPercentageMaxBackgroundBandwidth"
+static const GUID WIFI_SUB = {0x19cbb8fa, 0x5279, 0x450e, {0x9f, 0xac, 0x8a, 0x3d, 0x5f, 0xed, 0xd0, 0xc1}};
+static const GUID WIFI_SET = {0x12bbebe6, 0x58d6, 0x4636, {0x95, 0xbb, 0x32, 0x17, 0xef, 0x86, 0x7c, 0x1a}};
+
+static BOOL reg_get(const wchar_t *key, const wchar_t *name, DWORD type, void *out, DWORD size) {
+    return RegGetValueW(HKEY_LOCAL_MACHINE, key, name, type, NULL, out, &size) == ERROR_SUCCESS;
+}
+static BOOL reg_set(const wchar_t *key, const wchar_t *name, DWORD type, const void *v, DWORD size) {
+    return RegSetKeyValueW(HKEY_LOCAL_MACHINE, key, name, type, v, size) == ERROR_SUCCESS;
+}
+
+static BOOL lagfix_active(void) {
+    DWORD on;
+    return reg_get(SAVE_KEY, L"On", RRF_RT_REG_DWORD, &on, sizeof on);
+}
+
+static BOOL lagfix_on(void) {
+    if (lagfix_active()) return TRUE;
+    DWORD one = 1, ten = 10, zero = 0, v, ac, dc;
+    RegDeleteTreeW(HKEY_LOCAL_MACHINE, SAVE_KEY);
+
+    /* save everything first, so a failure half way can still be undone */
+    GUID *plan = NULL;
+    BOOL wifi = PowerGetActiveScheme(NULL, &plan) == ERROR_SUCCESS &&
+                PowerReadACValueIndex(NULL, plan, &WIFI_SUB, &WIFI_SET, &ac) == ERROR_SUCCESS &&
+                PowerReadDCValueIndex(NULL, plan, &WIFI_SUB, &WIFI_SET, &dc) == ERROR_SUCCESS;
+    BOOL ok = TRUE;
+    if (wifi) ok = reg_set(SAVE_KEY, L"WifiAC", REG_DWORD, &ac, sizeof ac) &&
+                   reg_set(SAVE_KEY, L"WifiDC", REG_DWORD, &dc, sizeof dc) &&
+                   reg_set(SAVE_KEY, L"Plan", REG_BINARY, plan, sizeof *plan);
+    if (reg_get(DO_KEY, DO_VALUE, RRF_RT_REG_DWORD, &v, sizeof v))
+        ok = ok && reg_set(SAVE_KEY, L"Downloads", REG_DWORD, &v, sizeof v);
+    ok = ok && reg_set(SAVE_KEY, L"On", REG_DWORD, &one, sizeof one);
+
+    if (ok && wifi) {
+        PowerWriteACValueIndex(NULL, plan, &WIFI_SUB, &WIFI_SET, zero);
+        PowerWriteDCValueIndex(NULL, plan, &WIFI_SUB, &WIFI_SET, zero);
+        PowerSetActiveScheme(NULL, plan);   /* makes the new values take effect */
+    }
+    if (plan) LocalFree(plan);
+    if (ok) ok = reg_set(DO_KEY, DO_VALUE, REG_DWORD, &ten, sizeof ten);
+    return ok;
+}
+
+static BOOL lagfix_off(void) {
+    if (!lagfix_active()) return TRUE;
+    DWORD v, ac, dc;
+    GUID plan, *cur = NULL;
+    BOOL ok = TRUE;
+    if (reg_get(SAVE_KEY, L"Plan", RRF_RT_REG_BINARY, &plan, sizeof plan) &&
+        reg_get(SAVE_KEY, L"WifiAC", RRF_RT_REG_DWORD, &ac, sizeof ac) &&
+        reg_get(SAVE_KEY, L"WifiDC", RRF_RT_REG_DWORD, &dc, sizeof dc)) {
+        /* a plan deleted since then has nothing left to restore, so errors are ignored */
+        PowerWriteACValueIndex(NULL, &plan, &WIFI_SUB, &WIFI_SET, ac);
+        PowerWriteDCValueIndex(NULL, &plan, &WIFI_SUB, &WIFI_SET, dc);
+        if (PowerGetActiveScheme(NULL, &cur) == ERROR_SUCCESS) {
+            if (memcmp(cur, &plan, sizeof plan) == 0) PowerSetActiveScheme(NULL, cur);
+            LocalFree(cur);
+        }
+    }
+    if (reg_get(SAVE_KEY, L"Downloads", RRF_RT_REG_DWORD, &v, sizeof v))
+        ok = reg_set(DO_KEY, DO_VALUE, REG_DWORD, &v, sizeof v);
+    else {
+        LSTATUS e = RegDeleteKeyValueW(HKEY_LOCAL_MACHINE, DO_KEY, DO_VALUE);
+        ok = e == ERROR_SUCCESS || e == ERROR_FILE_NOT_FOUND;
+    }
+    if (ok) RegDeleteTreeW(HKEY_LOCAL_MACHINE, SAVE_KEY);
+    return ok;
+}
+
 /* ---------------------------------------------------------------- ping -- */
+#define SAMPLES 12
+#define SAMPLE_GAP 350   /* the ping servers allow about 3 packets a second */
+#define LOST (-1)
 typedef struct { int idx; LONG gen; } PingArg;
 
-static int tcp_ping_once(const char *host, BOOL *blocked) {
+/* Looks up a region's real address. The hosts file is skipped, so regions we
+ * block still show their ping. Falls back to the normal lookup if that fails.
+ * Returns 0, PING_FAIL or PING_BLOCKED. */
+static int resolve_region(const char *host, struct sockaddr_in *out) {
+    memset(out, 0, sizeof *out);
+    out->sin_family = AF_INET;
+    out->sin_port = htons(443);
+
+    PDNS_RECORDA rec = NULL;
+    if (DnsQuery_A(host, DNS_TYPE_A, DNS_QUERY_BYPASS_CACHE | DNS_QUERY_NO_HOSTS_FILE,
+                   NULL, (void *)&rec, NULL) == 0) {
+        for (PDNS_RECORDA r = rec; r; r = r->pNext)
+            if (r->wType == DNS_TYPE_A) { out->sin_addr.s_addr = r->Data.A.IpAddress; break; }
+        DnsFree(rec, DnsFreeRecordList);
+        if (out->sin_addr.s_addr) return 0;
+    }
+
     struct addrinfo hints = {0}, *res = NULL;
     hints.ai_family = AF_INET; hints.ai_socktype = SOCK_STREAM;
     if (getaddrinfo(host, "443", &hints, &res) != 0 || !res) return PING_FAIL;
-    struct sockaddr_in *sa = (struct sockaddr_in *)res->ai_addr;
-    if (sa->sin_addr.s_addr == 0 || sa->sin_addr.s_addr == htonl(0x7F000001)) {
-        *blocked = TRUE; freeaddrinfo(res); return PING_BLOCKED;
-    }
+    out->sin_addr = ((struct sockaddr_in *)res->ai_addr)->sin_addr;
+    freeaddrinfo(res);
+    if (out->sin_addr.s_addr == 0 || out->sin_addr.s_addr == htonl(0x7F000001)) return PING_BLOCKED;
+    return 0;
+}
+
+static int tcp_ping_once(const struct sockaddr_in *sa) {
     SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-    if (s == INVALID_SOCKET) { freeaddrinfo(res); return PING_FAIL; }
+    if (s == INVALID_SOCKET) return PING_FAIL;
     u_long nb = 1; ioctlsocket(s, FIONBIO, &nb);
     LARGE_INTEGER f, t0, t1;
     QueryPerformanceFrequency(&f); QueryPerformanceCounter(&t0);
-    connect(s, res->ai_addr, (int)res->ai_addrlen);
+    connect(s, (const struct sockaddr *)sa, sizeof *sa);
     fd_set w, x; FD_ZERO(&w); FD_ZERO(&x); FD_SET(s, &w); FD_SET(s, &x);
     struct timeval tv = {2, 0};
     int r = select(0, NULL, &w, &x, &tv);
@@ -235,23 +351,120 @@ static int tcp_ping_once(const char *host, BOOL *blocked) {
     int ms = PING_FAIL;
     if (r > 0 && FD_ISSET(s, &w)) ms = (int)((t1.QuadPart - t0.QuadPart) * 1000 / f.QuadPart);
     closesocket(s);
-    freeaddrinfo(res);
     return ms;
+}
+
+/* One UDP packet to a GameLift ping server: the same kind of traffic as the game. */
+static int udp_ping_once(const struct sockaddr_in *sa) {
+    SOCKET s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    if (s == INVALID_SOCKET) return LOST;
+    int ms = LOST;
+    LARGE_INTEGER f, t0, t1;
+    if (connect(s, (const struct sockaddr *)sa, sizeof *sa) == 0) {
+        QueryPerformanceFrequency(&f); QueryPerformanceCounter(&t0);
+        send(s, "ping", 4, 0);
+        fd_set r; FD_ZERO(&r); FD_SET(s, &r);
+        struct timeval tv = {1, 0};
+        char buf[512];
+        if (select(0, &r, NULL, NULL, &tv) > 0 && recv(s, buf, sizeof buf, 0) >= 0) {
+            QueryPerformanceCounter(&t1);
+            ms = (int)((t1.QuadPart - t0.QuadPart) * 1000 / f.QuadPart);
+        }
+    }
+    closesocket(s);
+    return ms;
+}
+
+/* Normal ping (median), spikes and loss from a list of samples (ms or LOST).
+ * One odd sample is ignored: a spike has to happen at least twice. */
+static void summarize(const int *in, int n, LONG *ping, LONG *spike, LONG *loss) {
+    int v[64], k = 0;
+    for (int i = 0; i < n; i++) if (in[i] >= 0) {
+        int j = k++;
+        while (j > 0 && v[j - 1] > in[i]) { v[j] = v[j - 1]; j--; }
+        v[j] = in[i];
+    }
+    *loss = (n - k) * 100 / n;
+    *ping = k ? v[k / 2] : PING_FAIL;
+    *spike = k > 2 ? v[k - 2] - v[k / 2] : 0;
 }
 
 static DWORD WINAPI ping_thread(LPVOID p) {
     PingArg a = *(PingArg *)p; free(p);
+    const char *code = REGIONS[a.idx].code;
     char host[128];
-    snprintf(host, sizeof host, "gamelift.%s.amazonaws.com", REGIONS[a.idx].code);
-    int best = PING_FAIL;
-    for (int k = 0; k < 3; k++) {
-        BOOL blk = FALSE;
-        int ms = tcp_ping_once(host, &blk);
-        if (blk) { best = PING_BLOCKED; break; }
-        if (ms >= 0 && (best < 0 || ms < best)) best = ms;
+    struct sockaddr_in sa;
+    int v[SAMPLES], n = 0, got = 0;
+    LONG ping, spike = 0, loss = 0;
+
+    snprintf(host, sizeof host, "gamelift-ping.%s.api.aws", code);
+    ping = resolve_region(host, &sa);
+    if (ping == 0) {
+        sa.sin_port = htons(7770);
+        for (n = 0; n < SAMPLES && a.gen == g_pingGen; n++) {
+            if (n == 3 && !got) break;   /* UDP seems blocked on this network */
+            v[n] = udp_ping_once(&sa);
+            if (v[n] >= 0) got++;
+            if (n == 2 && got) {         /* show a first number early */
+                summarize(v, 3, &ping, &spike, &loss);
+                InterlockedExchange(&g_ping[a.idx], ping);
+                PostMessageW(g_hwnd, WM_PINGDONE, 0, 0);
+            }
+            Sleep(SAMPLE_GAP);
+        }
+    }
+    if (got) summarize(v, n, &ping, &spike, &loss);
+    else {
+        /* fall back to timing a TCP connection: no spike or loss numbers */
+        snprintf(host, sizeof host, "gamelift.%s.amazonaws.com", code);
+        ping = resolve_region(host, &sa);
+        if (ping != 0) {   /* Hong Kong has no public GameLift address: use EC2 in the same region */
+            snprintf(host, sizeof host, "ec2.%s.amazonaws.com", code);
+            ping = resolve_region(host, &sa);
+        }
+        BOOL found = ping == 0;
+        if (found) ping = PING_FAIL;
+        for (int k = 0; found && k < 3; k++) {
+            int ms = tcp_ping_once(&sa);
+            if (ms >= 0 && (ping < 0 || ms < ping)) ping = ms;
+        }
+        spike = loss = 0;
     }
     if (a.gen == g_pingGen) {
-        InterlockedExchange(&g_ping[a.idx], best);
+        InterlockedExchange(&g_spike[a.idx], spike);
+        InterlockedExchange(&g_loss[a.idx], loss);
+        InterlockedExchange(&g_ping[a.idx], ping);
+        InterlockedExchange(&g_final[a.idx], 1);
+        PostMessageW(g_hwnd, WM_PINGDONE, 0, 0);
+    }
+    return 0;
+}
+
+/* Pings the router, to tell lag at home from lag on the internet. */
+static DWORD WINAPI home_thread(LPVOID p) {
+    LONG gen = (LONG)(LONG_PTR)p, ping = PING_FAIL, spike = 0, loss = 0;
+    MIB_IPFORWARDROW row;
+    HANDLE h = IcmpCreateFile();
+    if (h != INVALID_HANDLE_VALUE) {
+        if (GetBestRoute(inet_addr("8.8.8.8"), 0, &row) == NO_ERROR && row.dwForwardNextHop) {
+            int v[SAMPLES * 2], n;
+            for (n = 0; n < SAMPLES * 2 && gen == g_pingGen; n++) {
+                BYTE buf[sizeof(ICMP_ECHO_REPLY) + 64];
+                char data[] = "ping";
+                DWORD got = IcmpSendEcho(h, row.dwForwardNextHop, data, 4, NULL, buf, sizeof buf, 1000);
+                ICMP_ECHO_REPLY *e = (ICMP_ECHO_REPLY *)buf;
+                v[n] = got && e->Status == IP_SUCCESS ? (int)e->RoundTripTime : LOST;
+                if (n == 3 && v[0] < 0 && v[1] < 0 && v[2] < 0 && v[3] < 0) { n++; break; }
+                Sleep(SAMPLE_GAP / 2);
+            }
+            if (n) summarize(v, n, &ping, &spike, &loss);
+        }
+        IcmpCloseHandle(h);
+    }
+    if (gen == g_pingGen) {
+        InterlockedExchange(&g_homeSpike, spike);
+        InterlockedExchange(&g_homeLoss, loss);
+        InterlockedExchange(&g_homePing, ping);
         PostMessageW(g_hwnd, WM_PINGDONE, 0, 0);
     }
     return 0;
@@ -261,28 +474,58 @@ static void start_pings(void) {
     LONG gen = InterlockedIncrement(&g_pingGen);
     for (int i = 0; i < NREG; i++) {
         g_ping[i] = PING_WAIT;
+        g_spike[i] = g_loss[i] = g_final[i] = 0;
         PingArg *a = malloc(sizeof *a); a->idx = i; a->gen = gen;
         HANDLE t = CreateThread(NULL, 64 * 1024, ping_thread, a, STACK_SIZE_PARAM_IS_A_RESERVATION, NULL);
         if (t) CloseHandle(t); else free(a);
     }
+    g_homePing = PING_WAIT;
+    HANDLE t = CreateThread(NULL, 64 * 1024, home_thread, (LPVOID)(LONG_PTR)gen,
+                            STACK_SIZE_PARAM_IS_A_RESERVATION, NULL);
+    if (t) CloseHandle(t);
+}
+
+/* The region with the lowest and steadiest ping, or -1 while pings are running
+ * or if all failed. Each 1% of lost packets counts like 5 ms of ping. */
+static int best_region(void) {
+    int best = -1; LONG low = 0;
+    for (int i = 0; i < NREG; i++) {
+        if (!g_final[i]) return -1;
+        LONG score = g_ping[i] + g_spike[i] + g_loss[i] * 5;
+        if (g_ping[i] >= 0 && (best < 0 || score < low)) { best = i; low = score; }
+    }
+    return best;
+}
+
+/* Selects every region at or under GOAL_MS, so matchmaking still works when the
+ * game has one of them turned off. If none is that close, selects the best one. */
+static void select_low_ping(void) {
+    int best = best_region();
+    if (best < 0) return;
+    for (int i = 0; i < NREG; i++)
+        g_sel[i] = i == best || (g_ping[i] >= 0 && g_ping[i] <= GOAL_MS && g_loss[i] < 5);
 }
 
 /* -------------------------------------------------------------- layout -- */
 #define WIN_W 480
-#define WIN_H 670
+#define WIN_H 720
 static RECT R(int l, int t, int r, int b) { RECT rc = {S(l), S(t), S(r), S(b)}; return rc; }
 static RECT rc_icon(void)   { return R(296, 12, 388, 36); }
 static RECT rc_min(void)    { return R(396, 8, 432, 40); }
 static RECT rc_close(void)  { return R(436, 8, 472, 40); }
 static RECT rc_status(void) { return R(18, 64, 462, 104); }
 static RECT rc_reping(void) { return R(386, 68, 458, 100); }
+static RECT rc_best(void) { return R(206, 111, 334, 137); }
 static RECT rc_cell(int i)  {
     int col = i % 2, row = i / 2;
     int x = 18 + col * (218 + 8), y = 142 + row * (46 + 7);
     return R(x, y, x + 218, y + 46);
 }
+static RECT rc_lag(void)    { return rc_cell(NREG); }   /* the free cell after the regions */
 static RECT rc_revert(void) { return R(18, 606, 138, 652); }
 static RECT rc_apply(void)  { return R(146, 606, 462, 652); }
+
+static RECT rc_kofi(void)   { return R(318, 672, 462, 704); }
 
 static int hit_test(int x, int y) {
     POINT pt = {x, y}; RECT rc;
@@ -291,9 +534,12 @@ static int hit_test(int x, int y) {
     if (g_done) return H_NONE;
     rc = rc_icon();  if (PtInRect(&rc, pt)) return H_ICON;
     rc = rc_reping(); if (PtInRect(&rc, pt)) return H_REPING;
+    rc = rc_best(); if (PtInRect(&rc, pt) && best_region() >= 0) return H_BEST;
     for (int i = 0; i < NREG; i++) { rc = rc_cell(i); if (PtInRect(&rc, pt)) return i; }
+    rc = rc_lag(); if (PtInRect(&rc, pt)) return H_LAG;
     rc = rc_revert(); if (PtInRect(&rc, pt)) return H_REVERT;
     rc = rc_apply();  if (PtInRect(&rc, pt)) return H_APPLY;
+    rc = rc_kofi();   if (PtInRect(&rc, pt)) return H_KOFI;
     return H_NONE;
 }
 
@@ -386,6 +632,8 @@ static void paint(HDC dc, int W, int H) {
                    L"gets all of your RAM. Open No More Bots again to change or revert.", g_countdown);
         RECT tb = R(72, 412, 408, 470);
         text(dc, msg, tb, f_body, C_MUTED, DT_CENTER | DT_WORDBREAK);
+        text(dc, L"If you enjoy the app, please donate on Ko-fi", R(20, 520, 460, 540), f_small, C_MUTED,
+             DT_SINGLELINE | DT_CENTER);
         return;
     }
 
@@ -414,11 +662,17 @@ static void paint(HDC dc, int W, int H) {
     }
 
     /* label row */
-    text(dc, L"PICK YOUR SERVERS", R(18, 114, 300, 134), f_label, C_MUTED, DT_SINGLELINE | DT_VCENTER);
+    text(dc, L"PICK YOUR SERVERS", R(18, 114, 200, 134), f_label, C_MUTED, DT_SINGLELINE | DT_VCENTER);
+    if (best_region() >= 0) {
+        RECT lo = rc_best();
+        fill_round(dc, lo, 6, g_hover == H_BEST ? C_PANEL_H : C_BG, C_BORDER2);
+        text(dc, L"Lower my ping", lo, f_small, g_hover == H_BEST ? C_TEXT : C_MUTED,
+             DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+    }
     {
         int n = 0; for (int i = 0; i < NREG; i++) n += g_sel[i];
         wchar_t s[32]; _snwprintf(s, 32, L"%d selected", n);
-        text(dc, s, R(300, 114, 462, 134), f_small, C_MUTED, DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
+        text(dc, s, R(340, 114, 462, 134), f_small, C_MUTED, DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
     }
 
     /* region grid */
@@ -438,8 +692,47 @@ static void paint(HDC dc, int W, int H) {
         else if (p == PING_BLOCKED) wcscpy(ps, L"blocked");
         else if (p == PING_FAIL) wcscpy(ps, L"n/a");
         else { _snwprintf(ps, 24, L"%ld ms", p); pc = p < 60 ? C_GOOD : p < 150 ? C_OK : C_BAD; }
-        RECT pr = {c.right - S(80), c.top, c.right - S(12), c.bottom};
+        BOOL stats = g_final[i] && p >= 0 && (g_loss[i] > 0 || g_spike[i] >= 15);
+        RECT pr = {c.right - S(80), stats ? c.top + S(6) : c.top, c.right - S(12), stats ? c.top + S(25) : c.bottom};
+        if (stats) {   /* second line only when the connection is not steady */
+            wchar_t st[32];
+            if (g_loss[i] > 0) _snwprintf(st, 32, L"%ld%% lost", g_loss[i]);
+            else _snwprintf(st, 32, L"+%ld ms spikes", g_spike[i]);
+            RECT sr = {c.right - S(100), c.top + S(25), c.right - S(12), c.bottom - S(4)};
+            text(dc, st, sr, f_small, C_BAD, DT_SINGLELINE | DT_RIGHT);
+        }
         text(dc, ps, pr, f_bodyB, pc, DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
+    }
+
+    /* lag fix switch */
+    {
+        RECT c = rc_lag();
+        fill_round(dc, c, 8, g_lagSel ? C_SEL_BG : (g_hover == H_LAG ? C_PANEL_H : C_PANEL),
+                   g_lagSel ? C_ACCENT : C_BORDER2);
+        RECT nm = {c.left + S(12), c.top + S(6), c.right - S(50), c.top + S(25)};
+        text(dc, L"Lag fix", nm, f_bodyB, C_TEXT, DT_SINGLELINE);
+        RECT ds = {c.left + S(12), c.top + S(25), c.right - S(50), c.bottom - S(4)};
+        text(dc, L"Wi-Fi + Windows downloads", ds, f_small, RGB(0x8C, 0x93, 0xA0), DT_SINGLELINE);
+        RECT on = {c.right - S(50), c.top, c.right - S(12), c.bottom};
+        text(dc, g_lagSel ? L"On" : L"Off", on, f_bodyB, g_lagSel ? C_ACCENT : C_MUTED,
+             DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
+    }
+
+    /* home network line */
+    {
+        wchar_t s[160]; COLORREF hc = C_MUTED;
+        LONG hp = g_homePing;
+        if (hp == PING_WAIT) wcscpy(s, L"Checking your home network…");
+        else if (hp < 0) wcscpy(s, L"Home network: your router doesn't answer pings, so it can't be checked.");
+        else if (g_homeLoss >= 5 || g_homeSpike >= 20) {
+            hc = C_BAD;
+            if (g_homeLoss >= 5) _snwprintf(s, 160, L"Home network: losing %ld%% of packets. Use a cable or move closer to the router.", g_homeLoss);
+            else _snwprintf(s, 160, L"Home network: spikes of +%ld ms. Use a cable or move closer to the router.", g_homeSpike);
+        } else {
+            hc = C_GOOD;
+            wcscpy(s, L"Home network: steady. Any lag comes from outside your home.");
+        }
+        text(dc, s, R(18, 566, 462, 600), f_small, hc, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
     }
 
     /* buttons */
@@ -448,6 +741,15 @@ static void paint(HDC dc, int W, int H) {
     COLORREF ac = g_hover == H_APPLY ? C_ACCENT_H : C_ACCENT;
     fill_round(dc, rc_apply(), 8, ac, ac);
     text(dc, L"Apply & close", rc_apply(), f_btn, RGB(0x04, 0x20, 0x1C), DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+
+    /* donate footer */
+    line(dc, S(18), S(664), S(462), S(664), RGB(0x22, 0x26, 0x2C), 1);
+    text(dc, L"If you enjoy the app, please donate on Ko-fi", R(18, 672, 316, 704), f_small, C_MUTED,
+         DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
+    COLORREF kc = g_hover == H_KOFI ? C_KOFI_H : C_KOFI;
+    fill_round(dc, rc_kofi(), 32, kc, kc);
+    text(dc, L"♥  Support on Ko-fi", rc_kofi(), f_label, RGB(0x06, 0x13, 0x1A),
+         DT_SINGLELINE | DT_VCENTER | DT_CENTER);
 }
 
 /* ------------------------------------------------------------- actions -- */
@@ -461,6 +763,18 @@ static void finish(const wchar_t *title, const wchar_t *body) {
 
 static void do_apply(void) {
     int n = 0; for (int i = 0; i < NREG; i++) n += g_sel[i];
+    BOOL lagChanged = g_lagSel != g_lagOn;
+    if (lagChanged && !(g_lagSel ? lagfix_on() : lagfix_off())) {
+        if (g_lagSel) lagfix_off();
+        MessageBoxW(g_hwnd, L"Could not change the lag fix settings. Run No More Bots as administrator.",
+                    APP_NAME, MB_ICONERROR);
+        return;
+    }
+    g_lagOn = g_lagSel;
+    if (!n && lagChanged && !g_locked) {   /* only the lag fix, no region lock */
+        finish(g_lagOn ? L"Lag fix is on" : L"Lag fix is off", L"All regions are still allowed.");
+        return;
+    }
     if (!n) {
         MessageBoxW(g_hwnd, L"Pick at least one region first, or press Revert to allow all regions.",
                     APP_NAME, MB_ICONINFORMATION);
@@ -478,6 +792,11 @@ static void do_apply(void) {
 
 static void do_revert(void) {
     wchar_t err[512];
+    if (!lagfix_off()) {
+        MessageBoxW(g_hwnd, L"Could not undo the lag fix. Run No More Bots as administrator.", APP_NAME, MB_ICONERROR);
+        return;
+    }
+    g_lagOn = g_lagSel = FALSE;
     if (!write_hosts(NULL, err, 512)) { MessageBoxW(g_hwnd, err, APP_NAME, MB_ICONERROR); return; }
     finish(L"Back to default", L"All regions are allowed again.\nRestart Dead by Daylight if it is already open.");
 }
@@ -879,9 +1198,12 @@ static LRESULT CALLBACK wnd_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         else if (ht == H_MIN) ShowWindow(h, SW_MINIMIZE);
         else if (ht == H_CLOSE) DestroyWindow(h);
         else if (ht == H_REPING) start_pings();
+        else if (ht == H_BEST) select_low_ping();
+        else if (ht == H_LAG) g_lagSel = !g_lagSel;
         else if (ht == H_REVERT) do_revert();
         else if (ht == H_APPLY) do_apply();
         else if (ht == H_ICON) icon_menu();
+        else if (ht == H_KOFI) ShellExecuteW(NULL, L"open", KOFI_URL, NULL, NULL, SW_SHOWNORMAL);
         InvalidateRect(h, NULL, FALSE);
         return 0;
     }
@@ -916,6 +1238,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show) {
 
     WSADATA wsa; WSAStartup(MAKEWORD(2, 2), &wsa);
     load_state();
+    g_lagOn = g_lagSel = lagfix_active();
 
     HDC sdc = GetDC(NULL); g_dpi = GetDeviceCaps(sdc, LOGPIXELSX); ReleaseDC(NULL, sdc);
     make_fonts();

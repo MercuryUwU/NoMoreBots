@@ -16,7 +16,7 @@ BEGIN
       VALUE "FileDescription", "No More Bots - DBD region selector"
       VALUE "InternalName", "No More Bots"
       VALUE "LegalCopyright", "Copyright (C) 2026 No More Bots contributors. MIT License."
-      VALUE "Comments", "Edits the Windows hosts file to choose Dead by Daylight server regions. No network uploads, no background process."
+      VALUE "Comments", "Edits the Windows hosts file to choose Dead by Daylight server regions. Optional lag fix changes two Windows settings. No network uploads, no background process."
       VALUE "ProductName", "No More Bots"
       VALUE "FileVersion", "1.1.0"
       VALUE "ProductVersion", "1.1.0"
