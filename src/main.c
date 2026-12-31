@@ -39,6 +39,7 @@
 #define KOFI_URL   L"https://ko-fi.com/mercuryuwu"
 #define WM_PINGDONE (WM_APP + 1)
 #define CLOSE_SECONDS 3
+#define GOAL_MS 110   /* "Lower my ping" selects the regions up to this ping */
 
 typedef struct { const wchar_t *name; const char *code; } Region;
 static const Region REGIONS[] = {
@@ -496,6 +497,15 @@ static int best_region(void) {
     return best;
 }
 
+/* Selects every region at or under GOAL_MS, so matchmaking still works when the
+ * game has one of them turned off. If none is that close, selects the best one. */
+static void select_low_ping(void) {
+    int best = best_region();
+    if (best < 0) return;
+    for (int i = 0; i < NREG; i++)
+        g_sel[i] = i == best || (g_ping[i] >= 0 && g_ping[i] <= GOAL_MS && g_loss[i] < 5);
+}
+
 /* -------------------------------------------------------------- layout -- */
 #define WIN_W 480
 #define WIN_H 720
@@ -656,7 +666,7 @@ static void paint(HDC dc, int W, int H) {
     if (best_region() >= 0) {
         RECT lo = rc_best();
         fill_round(dc, lo, 6, g_hover == H_BEST ? C_PANEL_H : C_BG, C_BORDER2);
-        text(dc, L"Select best region", lo, f_small, g_hover == H_BEST ? C_TEXT : C_MUTED,
+        text(dc, L"Lower my ping", lo, f_small, g_hover == H_BEST ? C_TEXT : C_MUTED,
              DT_SINGLELINE | DT_VCENTER | DT_CENTER);
     }
     {
@@ -1188,10 +1198,7 @@ static LRESULT CALLBACK wnd_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         else if (ht == H_MIN) ShowWindow(h, SW_MINIMIZE);
         else if (ht == H_CLOSE) DestroyWindow(h);
         else if (ht == H_REPING) start_pings();
-        else if (ht == H_BEST) {
-            int lo = best_region();
-            if (lo >= 0) for (int i = 0; i < NREG; i++) g_sel[i] = i == lo;
-        }
+        else if (ht == H_BEST) select_low_ping();
         else if (ht == H_LAG) g_lagSel = !g_lagSel;
         else if (ht == H_REVERT) do_revert();
         else if (ht == H_APPLY) do_apply();

@@ -15,7 +15,7 @@ Press **Revert** at any time to go back to normal matchmaking.
 ## Features
 - Closes completely after applying. No taskbar icon, no tray icon, no RAM used while you play.
 - Single file. Nothing to install.
-- **Select best region** (v1.1.0) picks the region with the lowest and steadiest ping.
+- **Lower my ping** (v1.1.0) selects every region at 110 ms or less from your PC. If none is that close, it selects the best one.
 - **Lag spikes** (v1.1.0): each region shows its ping spikes and lost packets, and the app tells you if the lag starts in your own home network.
 - **Lag fix** (v1.1.0), optional: turns off Wi-Fi power saving and limits Windows Update and Microsoft Store background downloads to 10% of your bandwidth.
 - **Change icon** lets you use your own picture as the app icon.
