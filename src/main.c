@@ -36,6 +36,7 @@
 #define APP_NAME   L"No More Bots"
 #define MARK_BEGIN "# >>> No More Bots BEGIN (managed by No More Bots, use Revert to remove)"
 #define MARK_END   "# <<< No More Bots END"
+#define KOFI_URL   L"https://ko-fi.com/mercuryuwu"
 #define WM_PINGDONE (WM_APP + 1)
 #define CLOSE_SECONDS 3
 
@@ -70,6 +71,9 @@ enum { PING_WAIT = -1, PING_FAIL = -2, PING_BLOCKED = -3 };
 #define C_OK      RGB(0xE5, 0xB5, 0x3B)
 #define C_BAD     RGB(0xF0, 0x7A, 0x6A)
 
+#define C_KOFI    RGB(0x29, 0xAB, 0xE0)
+#define C_KOFI_H  RGB(0x4B, 0xBD, 0xEA)
+
 /* ---------------------------------------------------------------- state -- */
 static HWND g_hwnd;
 static int  g_dpi = 96;
@@ -91,7 +95,7 @@ static wchar_t g_doneTitle[64], g_doneText[512];
 static HFONT f_title, f_tag, f_body, f_bodyB, f_small, f_label, f_big, f_btn;
 
 /* hit ids */
-enum { H_NONE = -1, H_MIN = 100, H_CLOSE, H_REPING, H_BEST, H_LAG, H_REVERT, H_APPLY, H_ICON };
+enum { H_NONE = -1, H_MIN = 100, H_CLOSE, H_REPING, H_BEST, H_LAG, H_REVERT, H_APPLY, H_ICON, H_KOFI };
 
 static int S(int v) { return MulDiv(v, g_dpi, 96); }
 
@@ -494,7 +498,7 @@ static int best_region(void) {
 
 /* -------------------------------------------------------------- layout -- */
 #define WIN_W 480
-#define WIN_H 670
+#define WIN_H 720
 static RECT R(int l, int t, int r, int b) { RECT rc = {S(l), S(t), S(r), S(b)}; return rc; }
 static RECT rc_icon(void)   { return R(296, 12, 388, 36); }
 static RECT rc_min(void)    { return R(396, 8, 432, 40); }
@@ -511,6 +515,8 @@ static RECT rc_lag(void)    { return rc_cell(NREG); }   /* the free cell after t
 static RECT rc_revert(void) { return R(18, 606, 138, 652); }
 static RECT rc_apply(void)  { return R(146, 606, 462, 652); }
 
+static RECT rc_kofi(void)   { return R(318, 672, 462, 704); }
+
 static int hit_test(int x, int y) {
     POINT pt = {x, y}; RECT rc;
     rc = rc_min();   if (PtInRect(&rc, pt)) return H_MIN;
@@ -523,6 +529,7 @@ static int hit_test(int x, int y) {
     rc = rc_lag(); if (PtInRect(&rc, pt)) return H_LAG;
     rc = rc_revert(); if (PtInRect(&rc, pt)) return H_REVERT;
     rc = rc_apply();  if (PtInRect(&rc, pt)) return H_APPLY;
+    rc = rc_kofi();   if (PtInRect(&rc, pt)) return H_KOFI;
     return H_NONE;
 }
 
@@ -615,6 +622,8 @@ static void paint(HDC dc, int W, int H) {
                    L"gets all of your RAM. Open No More Bots again to change or revert.", g_countdown);
         RECT tb = R(72, 412, 408, 470);
         text(dc, msg, tb, f_body, C_MUTED, DT_CENTER | DT_WORDBREAK);
+        text(dc, L"If you enjoy the app, please donate on Ko-fi", R(20, 520, 460, 540), f_small, C_MUTED,
+             DT_SINGLELINE | DT_CENTER);
         return;
     }
 
@@ -722,6 +731,15 @@ static void paint(HDC dc, int W, int H) {
     COLORREF ac = g_hover == H_APPLY ? C_ACCENT_H : C_ACCENT;
     fill_round(dc, rc_apply(), 8, ac, ac);
     text(dc, L"Apply & close", rc_apply(), f_btn, RGB(0x04, 0x20, 0x1C), DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+
+    /* donate footer */
+    line(dc, S(18), S(664), S(462), S(664), RGB(0x22, 0x26, 0x2C), 1);
+    text(dc, L"If you enjoy the app, please donate on Ko-fi", R(18, 672, 316, 704), f_small, C_MUTED,
+         DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
+    COLORREF kc = g_hover == H_KOFI ? C_KOFI_H : C_KOFI;
+    fill_round(dc, rc_kofi(), 32, kc, kc);
+    text(dc, L"♥  Support on Ko-fi", rc_kofi(), f_label, RGB(0x06, 0x13, 0x1A),
+         DT_SINGLELINE | DT_VCENTER | DT_CENTER);
 }
 
 /* ------------------------------------------------------------- actions -- */
@@ -1178,6 +1196,7 @@ static LRESULT CALLBACK wnd_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         else if (ht == H_REVERT) do_revert();
         else if (ht == H_APPLY) do_apply();
         else if (ht == H_ICON) icon_menu();
+        else if (ht == H_KOFI) ShellExecuteW(NULL, L"open", KOFI_URL, NULL, NULL, SW_SHOWNORMAL);
         InvalidateRect(h, NULL, FALSE);
         return 0;
     }
